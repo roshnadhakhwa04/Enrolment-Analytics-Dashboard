@@ -1,0 +1,16 @@
+{
+  "duplicate_lead_rows": 175,
+  "leads_channel_rows_altered": 511,
+  "leads_missing_course_interest": 231,
+  "leads_missing_branch_id": 62,
+  "students_missing_age_band": 46,
+  "students_age_band_format_variants": 52,
+  "enrolments_status_case_variants": 124,
+  "enrolments_swapped_dates": 4,
+  "attendance_over_100": 87,
+  "attendance_null": 252,
+  "assessments_over_100": 23,
+  "assessments_negative": 15,
+  "placements_missing_salary_band": 70,
+  "placements_employer_text_variants": 41
+}

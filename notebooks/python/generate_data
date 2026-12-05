@@ -1,0 +1,314 @@
+"""
+generate_data.py - Step 2 of the "Student Enrolment and Job-Ready Outcomes Analytics" project.
+
+Creates a SYNTHETIC, deliberately messy dataset for a fictional ICT training provider
+(four branches, eight courses, 2023-2025 leads) and writes 9 CSV files to data/raw/.
+
+Run:  python generate_data.py
+Needs: pandas, numpy  (pip install pandas numpy)
+
+The data is simulated. Never present these numbers as real Extratech figures.
+"""
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+SEED = 42
+rng = np.random.default_rng(SEED)
+
+OUT = Path("data/raw")
+OUT.mkdir(parents=True, exist_ok=True)
+
+START, END = pd.Timestamp("2023-01-01"), pd.Timestamp("2025-12-31")  # lead creation window
+AS_OF = pd.Timestamp("2026-03-31")  # "today" inside the dataset
+N_LEADS = 5000
+
+# ----------------------------------------------------------------------------
+# 1. Reference data and the hidden "rules" that create patterns to discover
+# ----------------------------------------------------------------------------
+branches = pd.DataFrame({
+    "branch_id": [1, 2, 3, 4],
+    "city": ["Sydney", "Melbourne", "Canberra", "Brisbane"],
+    "state": ["NSW", "VIC", "ACT", "QLD"],
+})
+BRANCH_W = [0.38, 0.30, 0.12, 0.20]
+
+# id, name, fee (AUD), weeks, popularity, base dropout prob, base placement prob, salary tier
+COURSE_ROWS = [
+    (1, "Network & System Support (CCNA)", 4500, 20, 0.16, 0.26, 0.70, "mid"),
+    (2, "Data Analytics", 5200, 16, 0.20, 0.22, 0.66, "high"),
+    (3, "Web Development (PHP Laravel)", 4800, 18, 0.09, 0.24, 0.62, "mid"),
+    (4, "Web Development (Python Django)", 4800, 18, 0.09, 0.24, 0.64, "mid"),
+    (5, "Digital Marketing", 3200, 12, 0.12, 0.15, 0.55, "low"),
+    (6, "Accounting", 3600, 14, 0.10, 0.17, 0.60, "low"),
+    (7, "Cyber Security", 5500, 20, 0.12, 0.30, 0.72, "high"),
+    (8, "Full Stack Development", 6000, 24, 0.12, 0.32, 0.66, "high"),
+]
+courses = pd.DataFrame([r[:4] for r in COURSE_ROWS],
+                       columns=["course_id", "course_name", "fee_aud", "duration_weeks"])
+CP = {r[0]: {"pop": r[4], "drop": r[5], "place": r[6], "tier": r[7]} for r in COURSE_ROWS}
+DUR = dict(zip(courses.course_id, courses.duration_weeks))
+
+# channel: (share of leads, cost per lead AUD, base enrolment prob, P(counselled), dropout adj)
+# Facebook is cheap per lead but converts poorly; Referral is cheap AND converts well.
+CHANNELS = {
+    "Google Ads": (0.22, 55, 0.30, 0.50, 0.00),
+    "Facebook": (0.20, 18, 0.06, 0.45, 0.04),
+    "Instagram": (0.12, 22, 0.09, 0.45, 0.03),
+    "Referral": (0.14, 15, 0.36, 0.65, -0.04),
+    "Walk-in": (0.06, 0, 0.33, 0.80, 0.00),
+    "Job Board": (0.09, 70, 0.15, 0.50, 0.00),
+    "Webinar": (0.10, 40, 0.22, 0.55, 0.00),
+    "University Partner": (0.07, 30, 0.30, 0.60, -0.02),
+}
+AGE_ADJ = {"18-24": 0.04, "25-34": 0.0, "35-44": -0.02, "45+": 0.02}
+EXP_ADJ = {"None": 0.04, "Some": 0.0, "Experienced": -0.05}
+
+FIRST = ["Aarav", "Olivia", "Liam", "Mei", "Noah", "Priya", "Jack", "Sara", "Ethan", "Anita",
+         "Tom", "Nina", "Ravi", "Chloe", "Ben", "Sita", "Lucas", "Hana", "Omar", "Grace",
+         "Daniel", "Isha", "Mason", "Lily", "Arjun", "Emma", "Kai", "Maya", "Sam", "Zoe"]
+LAST = ["Sharma", "Smith", "Nguyen", "Patel", "Brown", "Wang", "Singh", "Jones", "Khan", "Lee",
+        "Thapa", "Taylor", "Kumar", "Wilson", "Tran", "Adhikari", "Martin", "Ali", "Clark",
+        "Gurung", "Evans", "Chen", "Walker", "Rai", "Hall", "Silva", "Young", "Das", "King", "Ng"]
+
+# ----------------------------------------------------------------------------
+# 2. Leads (with seasonality and year-on-year growth)
+# ----------------------------------------------------------------------------
+days = pd.date_range(START, END, freq="D")
+MONTH_W = {1: 1.5, 2: 1.4, 3: 1.0, 4: 0.9, 5: 0.9, 6: 1.0, 7: 1.4, 8: 1.1, 9: 0.9, 10: 0.9, 11: 0.8, 12: 0.5}
+YEAR_W = {2023: 1.0, 2024: 1.3, 2025: 1.6}
+w = np.array([MONTH_W[d.month] * YEAR_W[d.year] * (0.6 if d.dayofweek >= 5 else 1.0) for d in days])
+dates = np.sort(rng.choice(days.values, size=N_LEADS, p=w / w.sum()))
+
+first = rng.choice(FIRST, N_LEADS)
+last = rng.choice(LAST, N_LEADS)
+domain = rng.choice(["gmail.com", "outlook.com", "yahoo.com", "hotmail.com", "icloud.com"],
+                    N_LEADS, p=[0.55, 0.15, 0.12, 0.10, 0.08])
+lead_ids = np.arange(1, N_LEADS + 1)
+
+leads = pd.DataFrame({
+    "lead_id": lead_ids,
+    "created_date": pd.to_datetime(dates),
+    "full_name": [f"{f} {l}" for f, l in zip(first, last)],
+    "email": [f"{f.lower()}.{l.lower()}.{i}@{d}" for f, l, i, d in zip(first, last, lead_ids, domain)],
+    "source_channel": rng.choice(list(CHANNELS), N_LEADS, p=[v[0] for v in CHANNELS.values()]),
+    "branch_id": rng.choice(branches.branch_id, N_LEADS, p=BRANCH_W),
+    "course_interest": rng.choice(courses.course_id, N_LEADS, p=[CP[c]["pop"] for c in courses.course_id]),
+})
+leads["counselling_flag"] = (rng.random(N_LEADS) < leads.source_channel.map(lambda c: CHANNELS[c][3])).astype(int)
+
+# Counselled leads convert far more often (a pattern you should find in Step 6/7).
+p_enrol = leads.source_channel.map(lambda c: CHANNELS[c][2]) * np.where(leads.counselling_flag == 1, 1.7, 0.65)
+leads["is_enrolled"] = rng.random(N_LEADS) < np.clip(p_enrol, 0, 0.9)
+
+# ----------------------------------------------------------------------------
+# 3. Students, enrolments, attendance, assessments, placements
+# ----------------------------------------------------------------------------
+enr_leads = leads[leads.is_enrolled].reset_index(drop=True)
+n = len(enr_leads)
+students = pd.DataFrame({
+    "student_id": np.arange(1001, 1001 + n),
+    "lead_id": enr_leads.lead_id.values,
+    "age_band": rng.choice(list(AGE_ADJ), n, p=[0.28, 0.42, 0.20, 0.10]),
+    "prior_experience": rng.choice(list(EXP_ADJ), n, p=[0.50, 0.35, 0.15]),
+    "counselling_flag": enr_leads.counselling_flag.values,
+})
+
+SALARY = ["40-50k", "50-60k", "60-70k", "70-85k", "85k+"]
+SAL_W = {"high": [0.03, 0.17, 0.35, 0.33, 0.12],
+         "mid": [0.08, 0.32, 0.38, 0.18, 0.04],
+         "low": [0.25, 0.45, 0.22, 0.07, 0.01]}
+EMPLOYERS = ["Managed Service Provider", "Corporate IT", "Government", "Startup", "Other"]
+EMP_W = {"tech": [0.30, 0.30, 0.15, 0.15, 0.10], "biz": [0.05, 0.35, 0.15, 0.10, 0.35]}
+
+enr_rows, att_rows, ass_rows, pl_rows = [], [], [], []
+for k, (s, L) in enumerate(zip(students.itertuples(), enr_leads.itertuples())):
+    enrol_id = 20001 + k
+    course = int(L.course_interest) if rng.random() < 0.85 else int(rng.choice(courses.course_id))
+    d = DUR[course]
+    start = L.created_date + pd.Timedelta(days=int(rng.integers(7, 46)))
+    end = start + pd.Timedelta(weeks=d)
+    elapsed = (AS_OF - start).days // 7  # weeks since start, as of "today"
+
+    # Hidden dropout rule: course difficulty, age, experience, channel, branch; counselling helps.
+    p_drop = (CP[course]["drop"] + AGE_ADJ[s.age_band] + EXP_ADJ[s.prior_experience]
+              - 0.09 * s.counselling_flag + CHANNELS[L.source_channel][4]
+              - (0.02 if L.branch_id == 3 else 0.0))
+    latent_drop = rng.random() < float(np.clip(p_drop, 0.05, 0.6))
+    drop_week = int(rng.integers(5, d - 1)) if latent_drop else None
+
+    if latent_drop and drop_week <= elapsed:
+        status, last_week = "dropped", drop_week
+    elif (not latent_drop) and elapsed >= d:
+        status, last_week = "completed", d
+    else:
+        status, last_week = "active", min(elapsed, d)
+
+    exit_date = start + pd.Timedelta(weeks=drop_week) if status == "dropped" else pd.NaT
+    enr_rows.append((enrol_id, s.student_id, course, start, end, status, exit_date))
+
+    # Weekly attendance: at-risk students start lower and slide (the early-warning signal).
+    base, slope = (rng.normal(78, 11), -2.5) if latent_drop else (rng.normal(90, 5), -0.2)
+    for wk in range(1, last_week + 1):
+        pct = base + slope * wk + rng.normal(0, 7)
+        att_rows.append((enrol_id, wk, round(float(np.clip(pct, 0, 100)), 1)))
+
+    # Assessments happen at evenly spaced weeks, only if the student is still there.
+    n_ass = 3 if d < 16 else 4
+    my_scores = []
+    for a in range(1, n_ass + 1):
+        wk = int(round(a * d / (n_ass + 1)))
+        if wk <= last_week:
+            mu = (55 if latent_drop else 74) + 2 * s.counselling_flag
+            sc = round(float(np.clip(rng.normal(mu, 12 if latent_drop else 9), 0, 100)), 1)
+            my_scores.append(sc)
+            ass_rows.append((enrol_id, a, wk, sc))
+
+    # Placements: only completers; better scores and counselling help; some jobs land after "today".
+    if status == "completed":
+        p_place = float(np.clip(CP[course]["place"] + 0.07 * s.counselling_flag
+                                + 0.004 * (np.mean(my_scores) - 74), 0.1, 0.95))
+        if rng.random() < p_place:
+            pstart = end + pd.Timedelta(days=int(rng.exponential(50)) + 5)
+            if pstart <= AS_OF:
+                group = "tech" if course in (1, 2, 3, 4, 7, 8) else "biz"
+                pl_rows.append((enrol_id, s.student_id,
+                                rng.choice(EMPLOYERS, p=EMP_W[group]), pstart,
+                                rng.choice(SALARY, p=SAL_W[CP[course]["tier"]])))
+
+enrolments = pd.DataFrame(enr_rows, columns=["enrolment_id", "student_id", "course_id", "start_date",
+                                             "end_date", "status", "exit_date"])
+attendance = pd.DataFrame(att_rows, columns=["enrolment_id", "week_no", "attended_pct"])
+assessments = pd.DataFrame(ass_rows, columns=["enrolment_id", "assessment_no", "week_no", "score"])
+placements = pd.DataFrame(pl_rows, columns=["enrolment_id", "student_id", "employer_type",
+                                            "start_date", "salary_band"])
+placements.insert(0, "placement_id", np.arange(1, len(placements) + 1))
+
+# ----------------------------------------------------------------------------
+# 4. Marketing spend (monthly, by channel; based on the CLEAN lead counts)
+# ----------------------------------------------------------------------------
+months = pd.date_range(START, END, freq="MS")
+cnt = (leads.assign(month=leads.created_date.dt.to_period("M").dt.to_timestamp())
+       .groupby(["month", "source_channel"]).size())
+grid = pd.MultiIndex.from_product([months, list(CHANNELS)], names=["month", "channel"])
+spend = cnt.reindex(grid.rename(["month", "source_channel"]), fill_value=0).reset_index(name="n_leads")
+spend["spend_aud"] = [round(float(nl * CHANNELS[ch][1] * rng.uniform(0.85, 1.2)), 2)
+                      for nl, ch in zip(spend.n_leads, spend.source_channel)]
+marketing_spend = spend.rename(columns={"source_channel": "channel"})[["month", "channel", "spend_aud"]]
+
+# ----------------------------------------------------------------------------
+# 5. Inject realistic mess into the RAW files (you will clean this in Step 4)
+# ----------------------------------------------------------------------------
+key = {}
+
+# 5a. Leads: duplicates, messy channel names, mixed date formats, missing values
+dups = leads.sample(frac=0.035, random_state=SEED).copy()
+dups["lead_id"] = np.arange(N_LEADS + 1, N_LEADS + 1 + len(dups))
+dups["created_date"] = dups.created_date + pd.to_timedelta(rng.integers(0, 11, len(dups)), unit="D")
+dups["full_name"] = [rng.choice([nm.upper(), nm.lower()]) for nm in dups.full_name]
+leads_raw = pd.concat([leads, dups], ignore_index=True).drop(columns="is_enrolled")
+key["duplicate_lead_rows"] = len(dups)
+
+
+def messy_channel(c):
+    r = rng.random()
+    if c == "Facebook" and r < 0.03:
+        return "FB"
+    if r < 0.12:
+        return str(rng.choice([c.lower(), c.upper(), c + " ", c.replace(" ", "")]))
+    return c
+
+
+orig_channel = leads_raw.source_channel.copy()
+leads_raw["source_channel"] = leads_raw.source_channel.map(messy_channel)
+key["leads_channel_rows_altered"] = int((leads_raw.source_channel != orig_channel).sum())
+
+
+def fmt_date(ts):
+    r = rng.random()
+    if r < 0.80:
+        return ts.strftime("%Y-%m-%d")
+    if r < 0.95:
+        return ts.strftime("%d/%m/%Y")
+    return ts.strftime("%d %b %Y")
+
+
+leads_raw["created_date"] = leads_raw.created_date.map(fmt_date)
+leads_raw["course_interest"] = leads_raw.course_interest.astype("Int64")
+leads_raw["branch_id"] = leads_raw.branch_id.astype("Int64")
+m1 = rng.random(len(leads_raw)) < 0.04
+m2 = rng.random(len(leads_raw)) < 0.01
+leads_raw.loc[m1, "course_interest"] = pd.NA
+leads_raw.loc[m2, "branch_id"] = pd.NA
+key["leads_missing_course_interest"] = int(m1.sum())
+key["leads_missing_branch_id"] = int(m2.sum())
+
+# 5b. Students: missing and inconsistent age bands
+students_raw = students.copy()
+mm = rng.random(len(students_raw)) < 0.03
+students_raw.loc[mm, "age_band"] = None
+vv = (rng.random(len(students_raw)) < 0.05) & ~mm
+students_raw.loc[vv, "age_band"] = students_raw.loc[vv, "age_band"].map(
+    lambda a: a.replace("-", str(rng.choice([" - ", "\u2013"]))))
+key["students_missing_age_band"] = int(mm.sum())
+key["students_age_band_format_variants"] = int(vv.sum())
+
+# 5c. Enrolments: inconsistent status text and a few swapped dates
+enrol_raw = enrolments.copy()
+st = rng.random(len(enrol_raw)) < 0.10
+enrol_raw.loc[st, "status"] = enrol_raw.loc[st, "status"].map(
+    lambda x: str(rng.choice([x.title(), x.upper()])))
+swap_idx = rng.choice(len(enrol_raw), 4, replace=False)
+enrol_raw.loc[swap_idx, ["start_date", "end_date"]] = enrol_raw.loc[swap_idx, ["end_date", "start_date"]].values
+key["enrolments_status_case_variants"] = int(st.sum())
+key["enrolments_swapped_dates"] = 4
+
+# 5d. Attendance: impossible values (>100) and nulls
+att_raw = attendance.copy()
+hi = rng.random(len(att_raw)) < 0.004
+att_raw.loc[hi, "attended_pct"] = (100 + rng.uniform(1, 15, hi.sum())).round(1)
+nl = rng.random(len(att_raw)) < 0.01
+att_raw.loc[nl, "attended_pct"] = np.nan
+key["attendance_over_100"] = int(hi.sum())
+key["attendance_null"] = int(nl.sum())
+
+# 5e. Assessments: typos (scores >100) and negative scores
+ass_raw = assessments.copy()
+bad_hi = rng.random(len(ass_raw)) < 0.005
+ass_raw.loc[bad_hi, "score"] = rng.choice([105, 110, 120, 740, 850], bad_hi.sum())
+bad_neg = (rng.random(len(ass_raw)) < 0.003) & ~bad_hi
+ass_raw.loc[bad_neg, "score"] = -ass_raw.loc[bad_neg, "score"]
+key["assessments_over_100"] = int(bad_hi.sum())
+key["assessments_negative"] = int(bad_neg.sum())
+
+# 5f. Placements: missing salary band and messy employer text
+pl_raw = placements.copy()
+sm = rng.random(len(pl_raw)) < 0.10
+pl_raw.loc[sm, "salary_band"] = None
+em = rng.random(len(pl_raw)) < 0.06
+pl_raw.loc[em, "employer_type"] = pl_raw.loc[em, "employer_type"].map(
+    lambda x: str(rng.choice([x.lower(), x + " "])))
+key["placements_missing_salary_band"] = int(sm.sum())
+key["placements_employer_text_variants"] = int(em.sum())
+
+# ----------------------------------------------------------------------------
+# 6. Write the 9 CSV files
+# ----------------------------------------------------------------------------
+tables = {
+    "branches": branches, "courses": courses, "leads": leads_raw,
+    "marketing_spend": marketing_spend, "students": students_raw,
+    "enrolments": enrol_raw, "attendance": att_raw,
+    "assessments": ass_raw, "placements": pl_raw,
+}
+for name, df in tables.items():
+    df.to_csv(OUT / f"{name}.csv", index=False)
+
+# The answer key lists the problems that were injected. Do NOT open it until you
+# have finished profiling the data yourself in Step 4.
+(OUT.parent / "answer_key_DONT_OPEN_YET.json").write_text(json.dumps(key, indent=2))
+
+print("Wrote 9 CSV files to", OUT.resolve())
+for name, df in tables.items():
+    print(f"  {name:16s} {len(df):>7,} rows  x {df.shape[1]} cols")

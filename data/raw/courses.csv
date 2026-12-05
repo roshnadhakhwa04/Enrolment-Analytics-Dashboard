@@ -1,0 +1,9 @@
+course_id,course_name,fee_aud,duration_weeks
+1,Network & System Support (CCNA),4500,20
+2,Data Analytics,5200,16
+3,Web Development (PHP Laravel),4800,18
+4,Web Development (Python Django),4800,18
+5,Digital Marketing,3200,12
+6,Accounting,3600,14
+7,Cyber Security,5500,20
+8,Full Stack Development,6000,24
